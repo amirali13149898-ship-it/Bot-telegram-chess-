@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>آردیان - میدان سنگی</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background: #0a0a0a;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      font-family: Tahoma, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #1a1a1a;
+    }
+    #joystick-zone {
+      position: fixed;
+      bottom: 30px;
+      left: 30px;
+      width: 140px;
+      height: 140px;
+      z-index: 100;
+    }
+    #ui {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      color: #fff;
+      background: rgba(0,0,0,0.55);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      z-index: 50;
+      pointer-events: none;
+      text-align: right;
+      line-height: 1.4;
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: #111;
+      color: #eee;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      z-index: 200;
+    }
+  </style>
+</head>
+<body>
+
+<div id="loading">در حال لود نقشه...</div>
+<canvas id="game"></canvas>
+<div id="joystick-zone"></div>
+<div id="ui">
+  جوی‌استیک برای حرکت<br>
+  WASD / فلش‌ها هم کار می‌کنه
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/nipplejs@0.10.1/dist/nipplejs.min.js"></script>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const loadingEl = document.getElementById('loading');
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ====================== تنظیمات ======================
+const MAP_URL = "map.png";
+const PLAYER_SPEED = 2.8;          // سرعت مناسب برای زوم بالا
+const PLAYER_SIZE = 22;            // کاراکتر خیلی کوچک نسبت به نقشه
+
+// زوم بالا = فقط بخش کوچیکی از نقشه دیده می‌شه
+const ZOOM = 2.4;                  // هر چی بیشتر، کاراکتر کوچک‌تر و نقشه نزدیک‌تر
+
+// ====================== نقشه ======================
+const mapImg = new Image();
+mapImg.src = MAP_URL;
+
+let mapReady = false;
+let mapW = 1500;
+let mapH = 1500;
+
+mapImg.onload = () => {
+  mapReady = true;
+  mapW = mapImg.width;
+  mapH = mapImg.height;
+  loadingEl.style.display = 'none';
+  console.log("نقشه لود شد:", mapW, "x", mapH);
+};
+mapImg.onerror = () => {
+  loadingEl.innerHTML = "خطا در لود نقشه!<br>فایل map.png کنار HTML باشه.";
+};
+
+// ====================== بازیکن ======================
+const player = {
+  x: 750,   // وسط نقشه
+  y: 750,
+  width: PLAYER_SIZE,
+  height: PLAYER_SIZE,
+  facing: 0   // 0=پایین، 1=چپ، 2=راست، 3=بالا (برای جهت‌گیری ساده)
+};
+
+// ====================== دوربین ======================
+const camera = { x: 0, y: 0 };
+
+// ====================== Collision ======================
+// مختصات تقریبی بر اساس چیدمان دایره‌ای خونه‌ها + فواره وسط
+const colliders = [
+  // فواره مرکزی
+  { x: 720, y: 720, w: 60, h: 60 },
+
+  // خونه‌های بالایی
+  { x: 640, y: 480, w: 90, h: 80 },   // بالا چپ
+  { x: 770, y: 480, w: 90, h: 80 },   // بالا راست
+
+  // خونه‌های کناری بالا
+  { x: 560, y: 560, w: 90, h: 70 },   // چپ بالا
+  { x: 850, y: 560, w: 90, h: 70 },   // راست بالا
+
+  // خونه‌های کناری پایین
+  { x: 560, y: 850, w: 90, h: 70 },   // چپ پایین
+  { x: 850, y: 850, w: 90, h: 70 },   // راست پایین
+
+  // خونه‌های پایینی
+  { x: 640, y: 920, w: 90, h: 80 },   // پایین چپ
+  { x: 770, y: 920, w: 90, h: 80 },   // پایین راست
+];
+
+function isColliding(nx, ny) {
+  const px = nx, py = ny;
+  const pw = player.width, ph = player.height;
+
+  for (const c of colliders) {
+    if (px < c.x + c.w && px + pw > c.x && py < c.y + c.h && py + ph > c.y) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ====================== جوی‌استیک ======================
+let joy = { x: 0, y: 0 };
+
+const manager = nipplejs.create({
+  zone: document.getElementById('joystick-zone'),
+  mode: 'static',
+  position: { left: '70px', bottom: '70px' },
+  color: '#ffffff',
+  size: 120
+});
+
+manager.on('move', (evt, data) => {
+  const force = Math.min(data.force, 1);
+  const angle = data.angle.radian;
+  joy.x = Math.cos(angle) * force;
+  joy.y = Math.sin(angle) * force;
+});
+
+manager.on('end', () => {
+  joy.x = 0;
+  joy.y = 0;
+});
+
+// کیبورد
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  e.preventDefault();
+});
+window.addEventListener('keyup', e => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+// ====================== رسم کاراکتر انسان‌نما ======================
+function drawPlayer(px, py) {
+  const s = player.width;
+  const cx = px + s / 2;
+  const cy = py + s / 2;
+
+  // سایه
+  ctx.beginPath();
+  ctx.ellipse(cx, py + s - 2, s * 0.4, 4, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fill();
+
+  // بدن
+  ctx.fillStyle = '#3b6ea5';
+  ctx.fillRect(cx - s * 0.28, cy - s * 0.15, s * 0.56, s * 0.55);
+
+  // سر
+  ctx.beginPath();
+  ctx.arc(cx, cy - s * 0.28, s * 0.22, 0, Math.PI * 2);
+  ctx.fillStyle = '#e8b89d';
+  ctx.fill();
+  ctx.strokeStyle = '#c48a6a';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // چشم ساده
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.arc(cx - 3, cy - s * 0.3, 1.5, 0, Math.PI * 2);
+  ctx.arc(cx + 3, cy - s * 0.3, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // پاها
+  ctx.fillStyle = '#2c3e50';
+  ctx.fillRect(cx - s * 0.25, cy + s * 0.35, s * 0.18, s * 0.28);
+  ctx.fillRect(cx + s * 0.07, cy + s * 0.35, s * 0.18, s * 0.28);
+
+  // دست‌ها
+  ctx.fillStyle = '#e8b89d';
+  ctx.fillRect(cx - s * 0.42, cy - s * 0.05, s * 0.14, s * 0.35);
+  ctx.fillRect(cx + s * 0.28, cy - s * 0.05, s * 0.14, s * 0.35);
+}
+
+// ====================== حلقه اصلی ======================
+function gameLoop() {
+  // ورودی
+  let inputX = joy.x;
+  let inputY = joy.y;
+
+  if (keys['w'] || keys['arrowup'])    inputY = -1;
+  if (keys['s'] || keys['arrowdown'])  inputY =  1;
+  if (keys['a'] || keys['arrowleft'])  inputX = -1;
+  if (keys['d'] || keys['arrowright']) inputX =  1;
+
+  const len = Math.hypot(inputX, inputY);
+  if (len > 1) {
+    inputX /= len;
+    inputY /= len;
+  }
+
+  // جهت‌گیری ساده
+  if (Math.abs(inputX) > 0.3 || Math.abs(inputY) > 0.3) {
+    if (Math.abs(inputX) > Math.abs(inputY)) {
+      player.facing = inputX > 0 ? 2 : 1;
+    } else {
+      player.facing = inputY > 0 ? 0 : 3;
+    }
+  }
+
+  const nextX = player.x + inputX * PLAYER_SPEED;
+  const nextY = player.y + inputY * PLAYER_SPEED;
+
+  if (!isColliding(nextX, player.y)) player.x = nextX;
+  if (!isColliding(player.x, nextY)) player.y = nextY;
+
+  // محدود به نقشه
+  if (mapReady) {
+    player.x = Math.max(10, Math.min(player.x, mapW - player.width - 10));
+    player.y = Math.max(10, Math.min(player.y, mapH - player.height - 10));
+  }
+
+  // ===== دوربین با زوم =====
+  // دوربین طوری تنظیم می‌شه که فقط بخش کوچیکی از نقشه دیده بشه
+  const viewW = canvas.width / ZOOM;
+  const viewH = canvas.height / ZOOM;
+
+  camera.x = player.x - viewW / 2 + player.width / 2;
+  camera.y = player.y - viewH / 2 + player.height / 2;
+
+  if (mapReady) {
+    camera.x = Math.max(0, Math.min(camera.x, mapW - viewW));
+    camera.y = Math.max(0, Math.min(camera.y, mapH - viewH));
+  }
+
+  // ===== رسم =====
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (mapReady) {
+    // نقشه با زوم
+    ctx.drawImage(
+      mapImg,
+      camera.x, camera.y, viewW, viewH,          // منبع (بخش کوچک)
+      0, 0, canvas.width, canvas.height           // مقصد (کل صفحه)
+    );
+  }
+
+  // کاراکتر
+  const screenX = (player.x - camera.x) * ZOOM;
+  const screenY = (player.y - camera.y) * ZOOM;
+  const screenSize = player.width * ZOOM;
+
+  // موقتاً size رو برای رسم تنظیم می‌کنیم
+  const oldW = player.width;
+  player.width = screenSize;
+  drawPlayer(screenX, screenY);
+  player.width = oldW;
+
+  // دیباگ colliders (برای تنظیم دقیق)
+  /*
+  ctx.strokeStyle = 'rgba(255,40,40,0.75)';
+  ctx.lineWidth = 2;
+  for (const c of colliders) {
+    const sx = (c.x - camera.x) * ZOOM;
+    const sy = (c.y - camera.y) * ZOOM;
+    ctx.strokeRect(sx, sy, c.w * ZOOM, c.h * ZOOM);
+  }
+  */
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
