@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>آردیان - روستای قرون وسطایی</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background: #0d0d0d;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      font-family: Tahoma, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #1a1a1a;
+    }
+    #joystick-zone {
+      position: fixed;
+      bottom: 35px;
+      left: 35px;
+      width: 150px;
+      height: 150px;
+      z-index: 100;
+    }
+    #ui {
+      position: fixed;
+      top: 15px;
+      right: 15px;
+      color: #fff;
+      background: rgba(0,0,0,0.6);
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      z-index: 50;
+      pointer-events: none;
+      text-align: right;
+      line-height: 1.5;
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: #111;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 18px;
+      z-index: 200;
+    }
+  </style>
+</head>
+<body>
+
+<div id="loading">در حال لود نقشه...</div>
+<canvas id="game"></canvas>
+<div id="joystick-zone"></div>
+<div id="ui">
+  جوی‌استیک برای حرکت<br>
+  WASD یا فلش‌ها هم کار می‌کنه
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/nipplejs@0.10.1/dist/nipplejs.min.js"></script>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const loadingEl = document.getElementById('loading');
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ====================== تنظیمات ======================
+const MAP_URL = "map.png";          // فایل نقشه کنار همین HTML باشه
+const PLAYER_SPEED = 3.8;
+const PLAYER_SIZE = 36;
+
+// ====================== نقشه ======================
+const mapImg = new Image();
+mapImg.src = MAP_URL;
+
+let mapReady = false;
+let mapWidth = 0;
+let mapHeight = 0;
+
+mapImg.onload = () => {
+  mapReady = true;
+  mapWidth = mapImg.width;
+  mapHeight = mapImg.height;
+  loadingEl.style.display = 'none';
+  console.log("نقشه لود شد:", mapWidth, "x", mapHeight);
+};
+mapImg.onerror = () => {
+  loadingEl.innerHTML = "خطا در لود نقشه!<br><br>مطمئن شو فایل <b>map.png</b> کنار همین HTML هست.";
+};
+
+// ====================== بازیکن ======================
+const player = {
+  x: 600,
+  y: 500,
+  width: PLAYER_SIZE,
+  height: PLAYER_SIZE
+};
+
+// ====================== دوربین ======================
+const camera = { x: 0, y: 0 };
+
+// ====================== Collision (محدوده تقریبی خونه‌ها) ======================
+// این مختصات‌ها بر اساس نقشه تولید شده تنظیم شده‌اند
+// اگر خواستی دقیق‌تر کنی، دیباگ رو روشن کن
+const houseColliders = [
+  // خونه بالا چپ (با دودکش)
+  { x: 280, y: 180, w: 220, h: 180 },
+  // خونه بالا وسط
+  { x: 620, y: 160, w: 160, h: 150 },
+  // خونه راست بالا
+  { x: 920, y: 220, w: 210, h: 190 },
+  // خونه وسط چپ
+  { x: 320, y: 420, w: 170, h: 160 },
+  // خونه پایین چپ
+  { x: 380, y: 620, w: 180, h: 160 },
+  // خونه پایین راست
+  { x: 820, y: 600, w: 190, h: 170 },
+];
+
+function isColliding(nx, ny) {
+  const px = nx, py = ny;
+  const pw = player.width, ph = player.height;
+
+  for (const h of houseColliders) {
+    if (
+      px < h.x + h.w &&
+      px + pw > h.x &&
+      py < h.y + h.h &&
+      py + ph > h.y
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ====================== جوی‌استیک ======================
+let joy = { x: 0, y: 0 };
+
+const manager = nipplejs.create({
+  zone: document.getElementById('joystick-zone'),
+  mode: 'static',
+  position: { left: '75px', bottom: '75px' },
+  color: '#ffffff',
+  size: 130
+});
+
+manager.on('move', (evt, data) => {
+  const force = Math.min(data.force, 1);
+  const angle = data.angle.radian;
+  joy.x = Math.cos(angle) * force;
+  joy.y = Math.sin(angle) * force;
+});
+
+manager.on('end', () => {
+  joy.x = 0;
+  joy.y = 0;
+});
+
+// کیبورد (برای تست دسکتاپ)
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  e.preventDefault();
+});
+window.addEventListener('keyup', e => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+// ====================== حلقه اصلی ======================
+function gameLoop() {
+  // ورودی
+  let inputX = joy.x;
+  let inputY = joy.y;
+
+  if (keys['w'] || keys['arrowup'])    inputY = -1;
+  if (keys['s'] || keys['arrowdown'])  inputY =  1;
+  if (keys['a'] || keys['arrowleft'])  inputX = -1;
+  if (keys['d'] || keys['arrowright']) inputX =  1;
+
+  // نرمال‌سازی
+  const len = Math.hypot(inputX, inputY);
+  if (len > 1) {
+    inputX /= len;
+    inputY /= len;
+  }
+
+  const nextX = player.x + inputX * PLAYER_SPEED;
+  const nextY = player.y + inputY * PLAYER_SPEED;
+
+  // حرکت با چک collision (محور جدا)
+  if (!isColliding(nextX, player.y)) player.x = nextX;
+  if (!isColliding(player.x, nextY)) player.y = nextY;
+
+  // محدود به نقشه
+  if (mapReady) {
+    player.x = Math.max(20, Math.min(player.x, mapWidth - player.width - 20));
+    player.y = Math.max(20, Math.min(player.y, mapHeight - player.height - 20));
+  }
+
+  // دوربین دنبال کاراکتر
+  camera.x = player.x - canvas.width / 2 + player.width / 2;
+  camera.y = player.y - canvas.height / 2 + player.height / 2;
+
+  if (mapReady) {
+    camera.x = Math.max(0, Math.min(camera.x, mapWidth - canvas.width));
+    camera.y = Math.max(0, Math.min(camera.y, mapHeight - canvas.height));
+  }
+
+  // ===== رسم =====
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (mapReady) {
+    ctx.drawImage(
+      mapImg,
+      camera.x, camera.y, canvas.width, canvas.height,
+      0, 0, canvas.width, canvas.height
+    );
+  }
+
+  // کاراکتر (موقت دایره آبی)
+  const px = player.x - camera.x;
+  const py = player.y - camera.y;
+
+  ctx.beginPath();
+  ctx.arc(px + player.width/2, py + player.height/2, player.width/2, 0, Math.PI * 2);
+  ctx.fillStyle = '#3b82f6';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // سایه کوچک زیر کاراکتر
+  ctx.beginPath();
+  ctx.ellipse(px + player.width/2, py + player.height - 4, player.width/2.5, 6, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fill();
+
+  // دیباگ colliders (برای تنظیم دقیق‌تر)
+  // اگه خواستی ببینی محدوده‌ها کجان، این قسمت رو از کامنت دربیار
+  /*
+  ctx.strokeStyle = 'rgba(255, 50, 50, 0.8)';
+  ctx.lineWidth = 2;
+  for (const h of houseColliders) {
+    ctx.strokeRect(h.x - camera.x, h.y - camera.y, h.w, h.h);
+  }
+  */
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
