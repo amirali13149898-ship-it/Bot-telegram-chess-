@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>آردیان - میدان سنگی</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background: #0a0a0a;
+      overflow: hidden;
+      width: 100vw;
+      height: 100vh;
+      font-family: Tahoma, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: #1a1a1a;
+    }
+    #joystick-zone {
+      position: fixed;
+      bottom: 25px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 150px;
+      height: 150px;
+      z-index: 100;
+    }
+    #ui {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      color: #fff;
+      background: rgba(0,0,0,0.55);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      z-index: 50;
+      pointer-events: none;
+      text-align: right;
+      line-height: 1.4;
+    }
+    #loading {
+      position: fixed;
+      inset: 0;
+      background: #111;
+      color: #eee;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      z-index: 200;
+    }
+  </style>
+</head>
+<body>
+
+<div id="loading">در حال لود نقشه...</div>
+<canvas id="game"></canvas>
+<div id="joystick-zone"></div>
+<div id="ui">
+  جوی‌استیک وسط پایین<br>
+  WASD / فلش‌ها هم کار می‌کنه
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/nipplejs@0.10.1/dist/nipplejs.min.js"></script>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const loadingEl = document.getElementById('loading');
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ====================== تنظیمات ======================
+const MAP_URL = "map.png";
+const PLAYER_SPEED = 3.5;
+const PLAYER_SIZE = 48;      // بزرگ‌تر
+const ZOOM = 1.55;           // زاویه دید بازتر (کمتر زوم)
+
+// ====================== نقشه ======================
+const mapImg = new Image();
+mapImg.src = MAP_URL;
+
+let mapReady = false;
+let mapW = 1500;
+let mapH = 1500;
+
+mapImg.onload = () => {
+  mapReady = true;
+  mapW = mapImg.width;
+  mapH = mapImg.height;
+  loadingEl.style.display = 'none';
+  console.log("نقشه لود شد:", mapW, "x", mapH);
+};
+mapImg.onerror = () => {
+  loadingEl.innerHTML = "خطا در لود نقشه!<br>فایل map.png کنار HTML باشه.";
+};
+
+// ====================== بازیکن ======================
+const player = {
+  x: 750,
+  y: 620,          // شروع از جای آزاد (بالای فواره)
+  width: PLAYER_SIZE,
+  height: PLAYER_SIZE
+};
+
+// ====================== دوربین ======================
+const camera = { x: 0, y: 0 };
+
+// ====================== Collision ======================
+const colliders = [
+  // فواره (کوچک‌تر)
+  { x: 725, y: 725, w: 50, h: 50 },
+
+  // خونه‌ها
+  { x: 630, y: 470, w: 100, h: 90 },
+  { x: 770, y: 470, w: 100, h: 90 },
+  { x: 540, y: 550, w: 100, h: 80 },
+  { x: 860, y: 550, w: 100, h: 80 },
+  { x: 540, y: 860, w: 100, h: 80 },
+  { x: 860, y: 860, w: 100, h: 80 },
+  { x: 630, y: 930, w: 100, h: 90 },
+  { x: 770, y: 930, w: 100, h: 90 },
+];
+
+function isColliding(nx, ny) {
+  const px = nx, py = ny, pw = player.width, ph = player.height;
+  for (const c of colliders) {
+    if (px < c.x + c.w && px + pw > c.x && py < c.y + c.h && py + ph > c.y) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ====================== جوی‌استیک (وسط پایین) ======================
+let joy = { x: 0, y: 0 };
+
+const manager = nipplejs.create({
+  zone: document.getElementById('joystick-zone'),
+  mode: 'static',
+  position: { left: '50%', top: '50%' },
+  color: '#ffffff',
+  size: 120,
+  restOpacity: 0.75
+});
+
+manager.on('move', (evt, data) => {
+  if (!data || !data.vector) {
+    joy.x = 0;
+    joy.y = 0;
+    return;
+  }
+  // جهت صحیح:
+  // vector.x : چپ منفی / راست مثبت
+  // vector.y : بالا منفی / پایین مثبت  ← برای canvas باید برعکس بشه
+  joy.x = data.vector.x;
+  joy.y = -data.vector.y;   // مهم: برعکس کردن Y تا بالا = بالا بشه
+});
+
+manager.on('end', () => {
+  joy.x = 0;
+  joy.y = 0;
+});
+
+// کیبورد
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  e.preventDefault();
+});
+window.addEventListener('keyup', e => {
+  keys[e.key.toLowerCase()] = false;
+});
+
+// ====================== رسم توپ ======================
+function drawBall(screenX, screenY, size) {
+  const cx = screenX + size / 2;
+  const cy = screenY + size / 2;
+  const r = size / 2;
+
+  // سایه
+  ctx.beginPath();
+  ctx.ellipse(cx, screenY + size - 3, r * 0.75, 5, 0, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.fill();
+
+  // توپ
+  const gradient = ctx.createRadialGradient(cx - r*0.3, cy - r*0.3, r*0.1, cx, cy, r);
+  gradient.addColorStop(0, '#60a5fa');
+  gradient.addColorStop(0.7, '#2563eb');
+  gradient.addColorStop(1, '#1e40af');
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = gradient;
+  ctx.fill();
+
+  ctx.strokeStyle = '#1e3a8a';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // هایلایت
+  ctx.beginPath();
+  ctx.arc(cx - r*0.25, cy - r*0.25, r*0.25, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fill();
+}
+
+// ====================== حلقه اصلی ======================
+function gameLoop() {
+  let inputX = joy.x;
+  let inputY = joy.y;
+
+  if (keys['w'] || keys['arrowup'])    inputY = -1;
+  if (keys['s'] || keys['arrowdown'])  inputY =  1;
+  if (keys['a'] || keys['arrowleft'])  inputX = -1;
+  if (keys['d'] || keys['arrowright']) inputX =  1;
+
+  const len = Math.hypot(inputX, inputY);
+  if (len > 1) {
+    inputX /= len;
+    inputY /= len;
+  }
+
+  const nextX = player.x + inputX * PLAYER_SPEED;
+  const nextY = player.y + inputY * PLAYER_SPEED;
+
+  if (!isColliding(nextX, player.y)) player.x = nextX;
+  if (!isColliding(player.x, nextY)) player.y = nextY;
+
+  if (mapReady) {
+    player.x = Math.max(5, Math.min(player.x, mapW - player.width - 5));
+    player.y = Math.max(5, Math.min(player.y, mapH - player.height - 5));
+  }
+
+  const viewW = canvas.width / ZOOM;
+  const viewH = canvas.height / ZOOM;
+
+  camera.x = player.x - viewW / 2 + player.width / 2;
+  camera.y = player.y - viewH / 2 + player.height / 2;
+
+  if (mapReady) {
+    camera.x = Math.max(0, Math.min(camera.x, mapW - viewW));
+    camera.y = Math.max(0, Math.min(camera.y, mapH - viewH));
+  }
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (mapReady) {
+    ctx.drawImage(
+      mapImg,
+      camera.x, camera.y, viewW, viewH,
+      0, 0, canvas.width, canvas.height
+    );
+  }
+
+  const screenX = (player.x - camera.x) * ZOOM;
+  const screenY = (player.y - camera.y) * ZOOM;
+  const screenSize = player.width * ZOOM;
+
+  drawBall(screenX, screenY, screenSize);
+
+  requestAnimationFrame(gameLoop);
+}
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
